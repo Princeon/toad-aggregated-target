@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Aggregated `(Y1, Y2)` target support** across the whole modelling pipeline. Pass a 2-column target (`Y1` = total/exposure, `Y2` = bad count) instead of a single 0/1 column — every API (`quality`, `Combiner`, `WOETransformer`, `KS`, `AUC`, `KS_bucket`, `select`, `stepwise`, `ScoreCard`, plots) accepts it. Results are bit-for-bit identical to expanding the raw 0/1 data. See [the aggregated target guide](AGGREGATED_TARGET.md).
+- New `toad.utils.target` module (`normalize_target`, `is_aggregated_target`, `expand_data`, `target_badrate`, ...) as the shared abstraction for both target forms.
+- New `toad.glm.BinomialGLM`: dependency-free IRLS/Fisher-scoring binomial GLM that consumes `(Y1, Y2)` directly, with exact p-values / AIC / BIC and robust covariance (`cov_type` = `nonrobust`/`HC0`–`HC3`/`cluster`, `scale`, `groups`) plus `test_overdispersion()`.
+- `ScoreCard(estimator='auto'|'glm'|'lr')` — `auto` routes aggregated targets to the GLM (exact p-values), single-column targets keep the old LogisticRegression behaviour. Added `ScoreCard.summary()`, `calibration_report()`, `test_overdispersion()`.
+- `selection.stepwise(..., estimator='glm')` — the only estimator giving exact p-values/AIC for aggregated targets.
+- Numpy-based `chi_merge_numpy` as a pure-Python fallback for ChiMerge, so binning works without the compiled `toad_rust` extension.
+
 ## [0.1.7] - 2026-05-18
 
 ### Fixed

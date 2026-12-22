@@ -95,6 +95,44 @@ card.fit(final_data[col], final_data['target'])
 print(card.export())
 ```
 
+- Aggregated `(Y1, Y2)` target · 聚合目标（本次定制新增）:
+
+When your data is already grouped — each row represents `Y1` trials with `Y2` bads — pass a 2-column target instead of a single 0/1 column. Every API accepts it and results are identical to expanding the raw samples.
+
+当数据已按特征组合聚合（每行代表 `Y1` 个样本中有 `Y2` 个违约）时，直接传两列 target 代替单列 0/1 即可，所有 API 结果与原样本逐位一致。
+
+```python
+import numpy as np
+import pandas as pd
+import toad
+
+# Y1 = 样本总数, Y2 = 违约数; 约束 0 <= Y2 <= Y1
+agg = pd.DataFrame({
+    'a': [0, 1, 2, 3],
+    'b': [2, 5, 1, 8],
+    'Y1': [100, 200, 150, 120],   # total / 样本数
+    'Y2': [5, 30, 9, 40],         # bad / 违约数
+})
+target = ['Y1', 'Y2']
+
+# 所有主流 API 都能直接吃两列 target
+toad.quality(agg, target)
+
+c = toad.Combiner().fit(agg[['a', 'b']], target, method='chi', min_samples=0.05)
+t = toad.WOETransformer().fit(c.transform(agg[['a', 'b']]), target)
+
+# 聚合目标用 GLM：拿到精确的 p 值 / AIC / BIC 与稳健协方差
+card = toad.ScoreCard(combiner=c, transer=t, estimator='glm').fit(
+    c.transform(agg[['a', 'b']]), target,
+)
+card.summary()            # 系数表（z / p / 置信区间）
+card.calibration_report(agg[['a', 'b']], target)  # 校准报告
+```
+
+For the full guide (design assumptions, GLM / robust covariance, conversion-rate scorecard recipe, caveats), see [AGGREGATED_TARGET.md](AGGREGATED_TARGET.md).
+
+完整说明（设计前提、GLM/稳健协方差、转化率评分卡配方、注意事项）见 [AGGREGATED_TARGET.md](AGGREGATED_TARGET.md)。
+
 ## Documents · 文档
 
 - [Tutorial](https://toad.readthedocs.io/en/latest/tutorial.html)
