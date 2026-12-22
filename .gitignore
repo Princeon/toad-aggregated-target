@@ -16,6 +16,7 @@ dist/
 # 验证/调试临时产物
 .pytest_cache/
 .workbuddy/
+.github/workflows/
 _baseline/
 *.whl
 _v_*.txt
