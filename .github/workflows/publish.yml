@@ -1,0 +1,188 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags: ['*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  collect-wheels:
+    name: Collect tested wheels
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for platform workflows and get run IDs
+        uses: actions/github-script@v7
+        id: wait
+        with:
+          script: |
+            const workflows = {
+              linux: 'linux.yml',
+              macos: 'macos.yml',
+              windows: 'windows.yml'
+            };
+            const sha = context.sha;
+            const timeoutMs = 30 * 60 * 1000;
+            const pollMs = 30 * 1000;
+            const start = Date.now();
+            const results = {};
+
+            for (const [platform, filename] of Object.entries(workflows)) {
+              core.info(`Waiting for ${platform} workflow (${filename})...`);
+
+              while (Date.now() - start < timeoutMs) {
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: filename,
+                  head_sha: sha,
+                  per_page: 1
+                });
+
+                if (data.workflow_runs.length > 0) {
+                  const run = data.workflow_runs[0];
+                  if (run.status === 'completed') {
+                    if (run.conclusion === 'success') {
+                      core.info(`  ✓ ${platform} succeeded (run ${run.id})`);
+                      results[platform] = run.id;
+                      break;
+                    } else {
+                      core.setFailed(`  ✗ ${platform} ${run.conclusion} (run ${run.id})`);
+                      return;
+                    }
+                  }
+                  core.info(`  ${platform}: ${run.status}, waiting...`);
+                } else {
+                  core.info(`  ${platform}: no runs found yet, waiting...`);
+                }
+
+                await new Promise(r => setTimeout(r, pollMs));
+              }
+
+              if (!results[platform]) {
+                core.setFailed(`Timeout waiting for ${platform} workflow`);
+                return;
+              }
+            }
+
+            core.setOutput('linux-run-id', String(results.linux));
+            core.setOutput('macos-run-id', String(results.macos));
+            core.setOutput('windows-run-id', String(results.windows));
+
+      - name: Download Linux wheels
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.wait.outputs.linux-run-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pattern: wheel-linux-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Download macOS wheels
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.wait.outputs.macos-run-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pattern: wheel-macos-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Download Windows wheels
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.wait.outputs.windows-run-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pattern: wheel-windows-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Deduplicate ABI3 wheels
+        run: |
+          echo "Downloaded wheels:"
+          ls -lh dist/
+          # ABI3 builds are identical across Python versions; keep one per checksum
+          cd dist && md5sum *.whl | sort | awk 'seen[$1]++ {print $2}' | xargs -r rm -f && cd ..
+          echo ""
+          echo "After dedup:"
+          ls -lh dist/
+
+      - name: Verify wheels
+        run: |
+          x86_64_count=$(ls dist/toad-*manylinux*x86_64*.whl 2>/dev/null | wc -l)
+          aarch64_count=$(ls dist/toad-*manylinux*aarch64*.whl 2>/dev/null | wc -l)
+          macos_count=$(ls dist/toad-*macosx*.whl 2>/dev/null | wc -l)
+          windows_count=$(ls dist/toad-*win*.whl 2>/dev/null | wc -l)
+          total=$((x86_64_count + aarch64_count + macos_count + windows_count))
+
+          echo "Total wheels: $total"
+          echo "  Linux x86_64:  $x86_64_count"
+          echo "  Linux aarch64: $aarch64_count"
+          echo "  macOS:         $macos_count"
+          echo "  Windows:       $windows_count"
+
+          [ "$x86_64_count" -ge 1 ] || { echo "Error: No Linux x86_64 wheels"; exit 1; }
+          [ "$aarch64_count" -ge 1 ] || { echo "Error: No Linux aarch64 wheels"; exit 1; }
+          [ "$macos_count" -ge 1 ] || { echo "Error: No macOS wheels"; exit 1; }
+          [ "$windows_count" -ge 1 ] || { echo "Error: No Windows wheels"; exit 1; }
+
+          echo "✓ All platforms have wheels"
+
+      - name: Upload combined wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: all-tested-wheels
+          path: dist/*.whl
+          if-no-files-found: error
+
+  build-sdist:
+    name: Build source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: pip install build
+      - run: python -m build --sdist
+      - name: Upload sdist
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: [collect-wheels, build-sdist]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: all-tested-wheels
+          path: dist/
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist/
+
+      - name: List distributions
+        run: |
+          echo "Packages to publish:"
+          ls -lh dist/
+          echo "Wheels: $(ls dist/*.whl 2>/dev/null | wc -l)"
+          echo "Sdist:  $(ls dist/*.tar.gz 2>/dev/null | wc -l)"
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          user: __token__
+          password: ${{ secrets.PYPI }}
+          skip-existing: true
+          verbose: true
+          print-hash: true
